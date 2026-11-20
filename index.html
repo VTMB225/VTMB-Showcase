@@ -2708,9 +2708,36 @@ A.bmail = () => {
   const vars = { TYP: b.typ === 'mahnung' ? (b.mahnName || 'Mahnung') : typLabel(b.typ), NR: b.nr || '', FIRMA: c.name, INHABER: c.inhaber, TEL: c.tel, ANREDE: anrede(k, b).replace(/^Sehr geehrte[r]? /, '').replace(/,$/, ''), UNSER: art === 'die' ? 'unsere' : art === 'den' ? 'unseren' : 'unser' };
   const fill = s => String(s).replace(/\{([A-Z]+)\}/g, (m, x) => vars[x] !== undefined ? vars[x] : m);
   S.medit = { an: (k && k.email) || '', betreff: fill(c.mail.betreff), text: fill(c.mail.text).replace('Guten Tag Damen und Herren', 'Sehr geehrte Damen und Herren') };
-  openModal({ title: 'Per E-Mail senden', size: 'wide', body: () => { const m = S.medit; return `<div class="note">Speichere zuerst das PDF und hänge es in deinem E-Mail-Programm an. Danach „Als versendet markieren“.</div><div class="form">${fld('An', inp('m.an', m.an, { type: 'email' }), 'w6')}${fld('Betreff', inp('m.betreff', m.betreff), 'w6')}${fld('Text', `<textarea class="inp" id="mailtext" data-b="m.text" rows="9">${esc(m.text)}</textarea>`, 'w12')}</div><div class="bar">${btn(ic('dl') + 'PDF speichern', 'bpdf', {}, 'pri')}${b.typ !== 'angebot' && isRechnungTyp(b.typ) && b.fest ? btn('E-Rechnung (XML)', 'bxml') : ''}<a class="btn" href="mailto:${esc(m.an)}?subject=${encodeURIComponent(m.betreff)}&body=${encodeURIComponent(m.text)}" target="_blank" rel="noopener">${ic('mail')} E-Mail-Programm öffnen</a>${btn(ic('copy') + 'Text kopieren', 'copy', { 'data-src': '#mailtext' })}${btn('Adresse kopieren', 'copy', { 'data-text': m.an })}</div>`; }, foot: () => btn('Schließen', 'mclose') + btn('Als versendet markieren', 'bmailok', {}, 'pri') });
+  openModal({ title: 'Per E-Mail senden', size: 'wide', body: () => { const m = S.medit; return `${mailVerbunden() ? '<div class="note ok">„Jetzt senden“ verschickt die E-Mail mit dem PDF im Anhang direkt über dein Gmail-Konto – sie liegt danach in Gmail unter „Gesendet“.</div>' : '<div class="note">Speichere zuerst das PDF und hänge es in deinem E-Mail-Programm an. Danach „Als versendet markieren“. Für den Direktversand per Gmail einmalig das Google-Script verbinden (Artikel & Lager › Online-Anfrage › Schritt 3).</div>'}<div class="form">${fld('An', inp('m.an', m.an, { type: 'email' }), 'w6')}${fld('Betreff', inp('m.betreff', m.betreff), 'w6')}${fld('Text', `<textarea class="inp" id="mailtext" data-b="m.text" rows="9">${esc(m.text)}</textarea>`, 'w12')}</div><div class="bar">${btn(ic('dl') + 'PDF speichern', 'bpdf', {}, 'pri')}${b.typ !== 'angebot' && isRechnungTyp(b.typ) && b.fest ? btn('E-Rechnung (XML)', 'bxml') : ''}<a class="btn" href="mailto:${esc(m.an)}?subject=${encodeURIComponent(m.betreff)}&body=${encodeURIComponent(m.text)}" target="_blank" rel="noopener">${ic('mail')} E-Mail-Programm öffnen</a>${btn(ic('copy') + 'Text kopieren', 'copy', { 'data-src': '#mailtext' })}${btn('Adresse kopieren', 'copy', { 'data-text': m.an })}</div>`; }, foot: () => btn('Schließen', 'mclose') + btn('Als versendet markieren', 'bmailok', {}, mailVerbunden() ? '' : 'pri') + (mailVerbunden() ? btn(ic('mail') + ' Jetzt senden', 'bmaildirekt', {}, 'pri') : '') });
 };
 A.bmailok = () => { const b = curBeleg(); const an = S.medit.an; closeModal(); markVersendet(b, 'E-Mail', an); };
+
+/* ============ E-Mail-Direktversand über das Google-Script (MailApp, Absender = Google-Konto des Scripts) ============ */
+const mailVerbunden = () => { const ac = anfrageCfg(); return !!(ac.url && ac.key); };
+const u8b64 = u => { let x = ''; for (let i = 0; i < u.length; i += 0x8000) x += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(x); };
+const mailOk = a => String(a || '').split(/[,;]/).map(x => x.trim()).filter(Boolean).every(x => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+async function mailDirekt({ an, betreff, text, datei, pdf }) {
+  const ac = anfrageCfg(); const c = cfg();
+  if (!ac.url || !ac.key) throw new Error('Google-Script nicht verbunden (Artikel & Lager › Online-Anfrage › Schritt 3)');
+  if (!mailOk(an)) throw new Error('Bitte eine gültige E-Mail-Adresse eintragen.');
+  try { return await anfFetch('POST', {}, { a: 'mail', key: ac.key, an: an.replace(/;/g, ','), betreff, text, datei, pdf: u8b64(pdf), name: c.name, antwort: c.email }); }
+  catch (e) { if (/unbekannt/.test(e.message)) throw new Error('Das Google-Script ist noch die alte Version. Unter Artikel & Lager › Online-Anfrage › Schritt 3 das Script neu kopieren, in Apps Script ersetzen und als neue Version bereitstellen.'); throw e; }
+}
+async function mailSendenKnopf(t, fn) {
+  if (t) { t.disabled = true; t.dataset.txt = t.innerHTML; t.textContent = 'Wird gesendet …'; }
+  try { const j = await fn(); toast('E-Mail gesendet.' + (j && j.rest != null && j.rest < 20 ? ` Heute noch ${j.rest} Mails möglich.` : '')); return true; }
+  catch (e) { toast('Senden fehlgeschlagen: ' + e.message, 'bad'); if (t) { t.disabled = false; t.innerHTML = t.dataset.txt; } return false; }
+}
+A.bmaildirekt = async t => {
+  const b = curBeleg(); const m = S.medit;
+  const ok = await mailSendenKnopf(t, () => mailDirekt({ an: m.an, betreff: m.betreff, text: m.text, datei: belegDateiname(b), pdf: belegPDF(b) }));
+  if (ok) { closeModal(); markVersendet(b, 'E-Mail (direkt)', m.an); }
+};
+A.dokmaildirekt = async t => {
+  flushEdits(); const d = curDok(); const m = S.medit;
+  const ok = await mailSendenKnopf(t, () => mailDirekt({ an: m.an, betreff: m.betreff, text: m.text, datei: dokDateiname(d), pdf: dokLayout(d).output({ title: d.titel, author: cfg().name }) }));
+  if (ok) { closeModal(); audit('per E-Mail gesendet', d.titel || 'Dokument', m.an); }
+};
 
 /* Unterschrift */
 A.bsign = () => { const b = curBeleg(); S.medit = { name: '' }; openModal({ title: b.typ === 'angebot' ? 'Angebot annehmen – Unterschrift Kunde' : 'Übergabe – Unterschrift Empfänger', size: 'narrow', body: () => `<p class="small muted">Der Kunde unterschreibt mit Finger oder Stift direkt auf dem Gerät.</p><canvas class="sig" id="sigpad" width="800" height="300" aria-label="Unterschriftsfeld"></canvas><div class="bar" style="margin-top:8px">${btn('Löschen', 'sigclear', {}, 'sm')}</div><div class="form" style="margin-top:8px">${fld('Name in Druckbuchstaben', inp('m.name', S.medit.name), 'w12')}</div>`, foot: () => btn('Abbrechen', 'mclose') + btn('Übernehmen', 'signok', {}, 'pri'), after: sigInit }); };
@@ -3720,7 +3747,7 @@ A.dokdel = () => { const d = curDok(); confirmBox(`„${esc(d.titel || DOK_ARTEN
 A.dokmail = () => {
   flushEdits(); const d = curDok(); const c = cfg(); const k = dokEmpf(d);
   S.medit = { an: (k && k.email) || '', betreff: `${dokPlatzhalter(d.betreff, d) || d.titel} – ${c.name}`, text: `${d.art === 'brief' ? (d.anrede || (k ? anrede(k, null) : 'Sehr geehrte Damen und Herren,')) : 'Guten Tag,'}\n\nanbei erhalten Sie ${d.art === 'skizze' ? 'den Plan' : 'unser Schreiben'} „${d.titel}“ als PDF.\n\nViele Grüße\n${c.inhaber}\n${c.name}\nTel. ${c.tel}` };
-  openModal({ title: 'Per E-Mail senden', size: 'wide', body: () => { const m = S.medit; return `<div class="note">Speichere zuerst das PDF und hänge es in deinem E-Mail-Programm an.</div><div class="form">${fld('An', inp('m.an', m.an, { type: 'email' }), 'w6')}${fld('Betreff', inp('m.betreff', m.betreff), 'w6')}${fld('Text', `<textarea class="inp" id="dmailtext" data-b="m.text" rows="9">${esc(m.text)}</textarea>`, 'w12')}</div><div class="bar">${btn(ic('dl') + 'PDF speichern', 'dokpdf', {}, 'pri')}<a class="btn" href="mailto:${esc(m.an)}?subject=${encodeURIComponent(m.betreff)}&body=${encodeURIComponent(m.text)}" target="_blank" rel="noopener">${ic('mail')} E-Mail-Programm öffnen</a>${btn(ic('copy') + 'Text kopieren', 'copy', { 'data-src': '#dmailtext' })}</div>`; }, foot: () => btn('Schließen', 'mclose') });
+  openModal({ title: 'Per E-Mail senden', size: 'wide', body: () => { const m = S.medit; return `${mailVerbunden() ? '<div class="note ok">„Jetzt senden“ verschickt die E-Mail mit dem PDF direkt über dein Gmail-Konto.</div>' : '<div class="note">Speichere zuerst das PDF und hänge es in deinem E-Mail-Programm an.</div>'}<div class="form">${fld('An', inp('m.an', m.an, { type: 'email' }), 'w6')}${fld('Betreff', inp('m.betreff', m.betreff), 'w6')}${fld('Text', `<textarea class="inp" id="dmailtext" data-b="m.text" rows="9">${esc(m.text)}</textarea>`, 'w12')}</div><div class="bar">${btn(ic('dl') + 'PDF speichern', 'dokpdf', {}, 'pri')}<a class="btn" href="mailto:${esc(m.an)}?subject=${encodeURIComponent(m.betreff)}&body=${encodeURIComponent(m.text)}" target="_blank" rel="noopener">${ic('mail')} E-Mail-Programm öffnen</a>${btn(ic('copy') + 'Text kopieren', 'copy', { 'data-src': '#dmailtext' })}</div>`; }, foot: () => btn('Schließen', 'mclose') + (mailVerbunden() ? btn(ic('mail') + ' Jetzt senden', 'dokmaildirekt', {}, 'pri') : '') });
 };
 
 /* ============ Online-Mietanfrage: öffentliche Anfrageseite (ohne Preise) + Import als Angebot ============ */
@@ -3760,7 +3787,7 @@ A.anfbeschr = t => { anfPatch.beschreibung = t.checked; anfSpeichern(anfPatch); 
 
 /* ---------- Automatik über Google Apps Script (Geräteliste + Anfragen) ---------- */
 function anfScript(key, mail) {
-  return `// Showcase – Online-Mietanfrage (Google Apps Script)
+  return `// Showcase – Online-Mietanfrage und E-Mail-Versand (Google Apps Script) · Version 2
 // In eine leere Google-Tabelle unter Erweiterungen › Apps Script einfügen und als Web-App bereitstellen.
 const KEY = '${key}';
 const MAIL = '${mail}';
@@ -3783,6 +3810,7 @@ function doPost(e) {
   if (d.a === 'bild') { if (d.key !== KEY) return aus({ fehler: 'Schlüssel falsch' }); if (!d.id || String(d.d || '').length > 49000) return aus({ fehler: 'Bild zu groß' }); const lock = LockService.getScriptLock(); lock.waitLock(20000); const s = blatt('Bilder', BKOPF); const i = bildIds(s).indexOf(d.id); let r = i + 2; if (i < 0) { s.appendRow([d.id, '']); r = s.getLastRow(); } s.getRange(r, 2).setNumberFormat('@').setValue(d.d); lock.releaseLock(); return aus({ ok: true }); }
   if (d.a === 'bilderweg') { if (d.key !== KEY) return aus({ fehler: 'Schlüssel falsch' }); const keep = d.keep || []; const s = blatt('Bilder', BKOPF); const ids = bildIds(s); for (let i = ids.length - 1; i >= 0; i--) if (keep.indexOf(ids[i]) < 0) s.deleteRow(i + 2); return aus({ ok: true }); }
   if (d.a === 'erledigt') { if (d.key !== KEY) return aus({ fehler: 'Schlüssel falsch' }); const s = blatt('Anfragen', KOPF); const v = s.getDataRange().getValues(); for (let i = 1; i < v.length; i++) if (v[i][0] === d.id) s.getRange(i + 1, 3).setValue(new Date()); return aus({ ok: true }); }
+  if (d.a === 'mail') { if (d.key !== KEY) return aus({ fehler: 'Schlüssel falsch' }); if (!d.an || !d.pdf) return aus({ fehler: 'unvollständig' }); const anh = Utilities.newBlob(Utilities.base64Decode(d.pdf), 'application/pdf', d.datei || 'Beleg.pdf'); MailApp.sendEmail({ to: d.an, cc: d.cc || '', bcc: d.bcc || '', subject: d.betreff || '', body: d.text || '', name: d.name || '', replyTo: d.antwort || '', attachments: [anh] }); return aus({ ok: true, rest: MailApp.getRemainingDailyQuota() }); }
   if (d.a === 'anfrage') {
     if (d.hp) return aus({ ok: true });
     const P = d.p; if (!P || !P.k || !P.k.e || !Array.isArray(P.a) || !P.a.length) return aus({ fehler: 'unvollständig' });
