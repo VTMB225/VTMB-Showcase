@@ -2383,14 +2383,37 @@ function recalcPreise(b) {
     else if (p.personId) { const pe = get('personen', p.personId); if (pe) p.ep = personPreis(pe, kd, k, p.einheit); }
   });
 }
+/* Personal-Positionen aus der Veranstaltung. Rechnung: gestempelte Stunden je Person (wer nichts gestempelt hat: geplante Zeit). Angebot/Auftrag: geplante Zeiten. */
+function personalAusAuftrag(b, au) {
+  const ist = isRechnungTyp(b.typ);
+  const pe = all('peinsaetze').filter(p => p.auftragId === au.id && p.status !== 'abgesagt' && p.von && p.bis);
+  const zs = ist ? all('zeiten').filter(z => z.auftragId === au.id && z.start && z.ende).sort(by(z => z.start)) : [];
+  const mitZeit = new Set(zs.map(z => z.personId)); const gr = {};
+  const add = (k, min, txt, q) => { const g = gr[k] = gr[k] || { min: 0, zeilen: [], q: new Set() }; g.min += min; if (txt) g.zeilen.push(txt); g.q.add(q); };
+  pe.filter(p => !(p.personId && mitZeit.has(p.personId))).forEach(p => add(p.rolle || 'Personal', minutesBetween(p.von, p.bis), '', 'plan'));
+  zs.forEach(z => { const rolle = z.taetigkeit === 'Material richten' ? 'Material richten' : (pe.find(p => p.personId === z.personId && p.rolle)?.rolle || 'Personal'); const wer = mitZeit.size > 1 ? (get('personen', z.personId)?.name || '').split(' ')[0] + ' ' : ''; add(rolle, zeitMin(z), `${wer}${fmtD(z.start.slice(0, 10)).slice(0, 6)} ${fmtT(z.start)}–${fmtT(z.ende)}`, 'ist'); });
+  const reihe = [...new Set(pe.map(p => p.rolle || 'Personal'))]; const rg = r => r === 'Material richten' ? 999 : (reihe.indexOf(r) + 1 || 500);
+  return Object.entries(gr).filter(([, g]) => g.min > 0).sort((a, b) => rg(a[0]) - rg(b[0])).map(([r, g]) => { const h = r2(g.min / 60);
+    const dl = all('artikel').find(a => !a.archiv && a.typ === 'dienstleistung' && (a.name.includes(r) || a.gruppe === r)) || all('artikel').find(a => !a.archiv && a.typ === 'dienstleistung' && a.kategorie === 'Personal' && (a.einheit === 'Std' || /stunde/i.test(a.name)));
+    const p = dl ? posVonArtikel(dl, b, h) : { id: uid('p'), typ: 'frei', text: r, beschreibung: '', menge: h, einheit: 'Std', ep: kSatz(get('kunden', b.kundeId), 'Std') || 0, ek: 0, rabatt: 0, steuer: b.kleinunternehmer ? 0 : nz(cfg().ustSatz), manuell: true };
+    if (dl) { p.text = r; p.einheit = 'Std'; p.miete = false; p.tage = null; if (kSatz(get('kunden', b.kundeId), 'Std')) p.ep = kSatz(get('kunden', b.kundeId), 'Std'); }
+    p.quelle = 'stunden'; if (g.q.has('ist')) p.beschreibung = `gestempelt: ${g.zeilen.join(', ')}${g.q.has('plan') ? ' · zzgl. geplanter Zeiten' : ''}`; return p; });
+}
+/* Rechnung: Personal-Positionen durch die aktuell gestempelten Stunden ersetzen */
+A.posstunden = () => { const b = S.edit; const au = get('auftraege', b.auftragId); if (!au) return; const pp = personalAusAuftrag(b, au);
+  if (!pp.some(p => (p.beschreibung || '').startsWith('gestempelt'))) { toast('Für diese Veranstaltung sind noch keine Zeiten gestempelt (Stempeluhr › Veranstaltung wählen).', 'bad'); return; }
+  const rollen = new Set(all('peinsaetze').filter(p => p.auftragId === au.id).map(p => p.rolle).filter(Boolean));
+  const istPers = p => p.quelle === 'stunden' || p.typ === 'personal' || (p.artikelId && get('artikel', p.artikelId)?.typ === 'dienstleistung' && ['Std', 'Tag'].includes(p.einheit)) || (p.typ === 'frei' && p.einheit === 'Std' && (rollen.has(p.text) || p.text === 'Material richten'));
+  const alt = b.positionen.filter(istPers);
+  const machen = () => { const i = b.positionen.findIndex(istPers); if (i >= 0) { b.positionen = b.positionen.filter(p => !istPers(p)); b.positionen.splice(i, 0, ...pp); } else b.positionen.push({ id: uid('p'), typ: 'titel', text: 'Personal' }, ...pp); toast(`Gestempelte Stunden übernommen: ${numS(sum(pp, p => p.menge))} Std.`); belegChanged(); };
+  if (alt.length) confirmBox(`${alt.length} bisherige Personal-Position${alt.length > 1 ? 'en' : ''} (${esc(alt.map(p => `${p.text} ${numS(p.menge)} ${p.einheit || ''}`).join(', '))}) durch die gestempelten Stunden ersetzen?`, 'Ersetzen', machen); else machen(); };
 function posAusAuftrag(b, leer) {
   const au = get('auftraege', b.auftragId); if (!au) return 0; let n = 0;
   const es = all('einsaetze').filter(e => e.auftragId === au.id);
   const gruppen = {}; es.forEach(e => { const a = get('artikel', e.artikelId); if (!a) return; const key = a.id; if (!gruppen[key]) gruppen[key] = { a, menge: 0, z: einsatzZeit(e) }; gruppen[key].menge += nz(e.menge); });
   if (leer && !b.positionen.length && Object.keys(gruppen).length) b.positionen.push({ id: uid('p'), typ: 'titel', text: 'Technik' });
   Object.values(gruppen).forEach(g => { const p = posVonArtikel(g.a, b, g.menge); if (p.miete && g.z.von) { if (g.z.von === b.leistungVon && g.z.bis === (b.leistungBis || b.leistungVon)) p.tage = belegMietTage(b); else { const pz = new Set(b.mietPause || au.mietPause || []); p.tageWahl = tageIm(g.z.von, g.z.bis).filter(d => !pz.has(d)); if (!p.tageWahl.length) p.tageWahl = [g.z.von]; p.tage = p.tageWahl.length; } } b.positionen.push(p); n++; });
-  const pe = all('peinsaetze').filter(p => p.auftragId === au.id && p.status !== 'abgesagt' && p.von && p.bis);
-  if (pe.length) { b.positionen.push({ id: uid('p'), typ: 'titel', text: 'Personal' }); const byRolle = {}; pe.forEach(p => { const k = p.rolle || 'Personal'; byRolle[k] = (byRolle[k] || 0) + minutesBetween(p.von, p.bis) / 60; }); Object.entries(byRolle).forEach(([r, h]) => { const dl = all('artikel').find(a => !a.archiv && a.typ === 'dienstleistung' && (a.name.includes(r) || a.gruppe === r)) || all('artikel').find(a => !a.archiv && a.typ === 'dienstleistung' && a.kategorie === 'Personal' && (a.einheit === 'Std' || /stunde/i.test(a.name))); const p = dl ? posVonArtikel(dl, b, r2(h)) : { id: uid('p'), typ: 'frei', text: r, beschreibung: '', menge: r2(h), einheit: 'Std', ep: 0, ek: 0, rabatt: 0, steuer: b.kleinunternehmer ? 0 : nz(cfg().ustSatz), manuell: true }; if (dl) { p.text = r; p.einheit = 'Std'; p.miete = false; p.tage = null; } b.positionen.push(p); n++; }); }
+  const pp = personalAusAuftrag(b, au); if (pp.length) { b.positionen.push({ id: uid('p'), typ: 'titel', text: 'Personal' }); pp.forEach(p => { b.positionen.push(p); n++; }); }
   return n;
 }
 
@@ -2463,7 +2486,7 @@ function belegEditor() {
 }
 function posAddBar(b, pr, at) {
   const o = at === undefined ? {} : { 'data-at': at }; const k = at === undefined ? 'sm' : 'ghost sm';
-  return `${btn('+ Artikel', 'posartikel', o, at === undefined ? 'sm pri' : k)}${btn('+ Personal', 'pospersonal', o, k)}${btn('+ Freie Position', 'posadd', { ...o, 'data-typ': 'frei' }, k)}${btn('+ Text', 'posadd', { ...o, 'data-typ': 'text' }, k)}${btn('+ Überschrift', 'posadd', { ...o, 'data-typ': 'titel' }, k)}${b.typ !== 'lieferschein' && pr ? btn('+ Zwischensumme', 'posadd', { ...o, 'data-typ': 'zwischensumme' }, k) : ''}${btn('+ Leerzeile', 'posadd', { ...o, 'data-typ': 'leer' }, k)}${btn('+ Seitenumbruch', 'posadd', { ...o, 'data-typ': 'umbruch' }, k)}${b.auftragId && at === undefined ? btn('Aus Veranstaltung', 'posauftrag', {}, k) : ''}`;
+  return `${btn('+ Artikel', 'posartikel', o, at === undefined ? 'sm pri' : k)}${btn('+ Personal', 'pospersonal', o, k)}${btn('+ Freie Position', 'posadd', { ...o, 'data-typ': 'frei' }, k)}${btn('+ Text', 'posadd', { ...o, 'data-typ': 'text' }, k)}${btn('+ Überschrift', 'posadd', { ...o, 'data-typ': 'titel' }, k)}${b.typ !== 'lieferschein' && pr ? btn('+ Zwischensumme', 'posadd', { ...o, 'data-typ': 'zwischensumme' }, k) : ''}${btn('+ Leerzeile', 'posadd', { ...o, 'data-typ': 'leer' }, k)}${btn('+ Seitenumbruch', 'posadd', { ...o, 'data-typ': 'umbruch' }, k)}${b.auftragId && at === undefined ? btn('Aus Veranstaltung', 'posauftrag', {}, k) : ''}${b.auftragId && at === undefined && isRechnungTyp(b.typ) ? btn('Gestempelte Stunden übernehmen', 'posstunden', {}, k) : ''}`;
 }
 // Neue Positionen am Ende oder – nach Rechtsklick-Menü – an der gewählten Stelle einfügen
 const posZiel = t => { S.posInsert = t && t.dataset && t.dataset.at !== undefined ? +t.dataset.at : null; ctxClose(); };
